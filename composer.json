@@ -1,0 +1,32 @@
+{
+    "name": "delta-qa/vision",
+    "description": "Delta-QA Vision SDK: a php-webdriver test sends its pages to Delta-QA and reads the verdict",
+    "type": "library",
+    "license": "Apache-2.0",
+    "homepage": "https://delta-qa.com",
+    "authors": [
+        {
+            "name": "Delta-QA",
+            "email": "support@delta-qa.com",
+            "homepage": "https://delta-qa.com"
+        }
+    ],
+    "support": {
+        "email": "support@delta-qa.com",
+        "source": "https://github.com/delta-qa-com/delta-qa-vision-php"
+    },
+    "require": {
+        "php": ">=8.1",
+        "ext-curl": "*",
+        "ext-json": "*",
+        "php-webdriver/webdriver": "^1.15"
+    },
+    "autoload": {
+        "classmap": [
+            "src/"
+        ]
+    },
+    "config": {
+        "sort-packages": true
+    }
+}
