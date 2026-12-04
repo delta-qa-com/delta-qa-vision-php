@@ -6,27 +6,37 @@ namespace DeltaQa\Vision;
 
 use Facebook\WebDriver\Remote\RemoteWebDriver;
 
-/** A Vision test: its id (its reference across runs), its name, the commit it tests; its tag, branch and base branch. */
+/** A Vision test: its id (its reference across runs), its name, the commit and the branch it tests; its tag and base branch. */
 final class VisionSettings
 {
-    /** @param list<Size>|null $sizes one launch per size; none declared, the page is taken at its own size */
+    /** The branch tested, as the CI gives it: never empty. */
+    public readonly string $branch;
+
+    /**
+     * @param string|false|null $branch required: the branch tested, as the CI gives it — false or null (an unset variable) is refused
+     * @param list<Size>|null $sizes one launch per size; none declared, the page is taken at its own size
+     */
     public function __construct(
         public readonly string $id,
         public readonly string $name,
         public readonly string $commit,
+        string|false|null $branch,
         public readonly ?string $tag = null,
-        public readonly ?string $branch = null,
         public readonly ?string $baseBranch = null,
         public readonly ?string $app = null,
         public readonly ?array $sizes = null,
-        public readonly bool $saveNewTests = true,
     ) {
         foreach (['id' => $id, 'name' => $name, 'commit' => $commit] as $setting => $value) {
             if ($value === '') {
                 throw new \InvalidArgumentException("The setting $setting of a Vision test is a text that is not empty");
             }
         }
-        foreach (['tag' => $tag, 'branch' => $branch, 'baseBranch' => $baseBranch, 'app' => $app] as $setting => $value) {
+        if (!is_string($branch) || $branch === '') {
+            throw new \InvalidArgumentException('The setting branch of a Vision test is required, a text that is not empty — the branch tested, '
+                . 'e.g. GITHUB_HEAD_REF; got ' . match ($branch) { null => 'null', false => 'false', default => 'an empty text' });
+        }
+        $this->branch = $branch;
+        foreach (['tag' => $tag, 'baseBranch' => $baseBranch, 'app' => $app] as $setting => $value) {
             if ($value === '') {
                 throw new \InvalidArgumentException("The setting $setting of a Vision test is a text that is not empty, or null when there is none");
             }
@@ -78,13 +88,12 @@ final class Vision
         if ($settings->app !== null) {
             $request['appName'] = $settings->app;
         }
-        $request += ['testKey' => $settings->id, 'testName' => $settings->name, 'commit' => $settings->commit];
-        foreach (['tag' => $settings->tag, 'branch' => $settings->branch, 'baseBranch' => $settings->baseBranch] as $key => $value) {
+        $request += ['testKey' => $settings->id, 'testName' => $settings->name, 'commit' => $settings->commit, 'branch' => $settings->branch];
+        foreach (['tag' => $settings->tag, 'baseBranch' => $settings->baseBranch] as $key => $value) {
             if ($value !== null) {
                 $request[$key] = $value;
             }
         }
-        $request['saveNewTests'] = $settings->saveNewTests;
         return new VisionTest($gate, $page, Relay::openLaunches($gate, $page, $request, $settings->sizes), $settings->sizes !== null, $settings->name, $settings->commit);
     }
 }

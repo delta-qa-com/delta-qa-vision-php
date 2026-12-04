@@ -45,9 +45,11 @@ final class SeleniumPageDriver
         . 'window.__deltaQaOnResize = () => resolve(true); '
         . "window.addEventListener('resize', window.__deltaQaOnResize, { once: true }); });";
     private const WAIT_RESIZE = 'return Promise.race([window.__deltaQaResized, '
-        . 'new Promise((resolve) => setTimeout(() => resolve(false), ' . self::RESIZE_TIMEOUT_MS . '))]);';
+        . 'new Promise((resolve) => { window.__deltaQaResizeTimer = setTimeout(() => resolve(false), '
+        . self::RESIZE_TIMEOUT_MS . '); })]);';
     private const FORGET_RESIZE = "if (window.__deltaQaOnResize) window.removeEventListener('resize', window.__deltaQaOnResize); "
-        . 'delete window.__deltaQaOnResize; delete window.__deltaQaResized;';
+        . 'clearTimeout(window.__deltaQaResizeTimer); '
+        . 'delete window.__deltaQaOnResize; delete window.__deltaQaResized; delete window.__deltaQaResizeTimer;';
 
     private ?Size $natural = null;
 

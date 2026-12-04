@@ -13,6 +13,8 @@ Delta-QA's visual regression SDK for php-webdriver. A test sends its pages to De
 composer require --dev delta-qa/vision
 ```
 
+While the SDK is in beta, ask Composer for a beta release: `composer require --dev delta-qa/vision:@beta`.
+
 ## Environment variables
 
 | Variable | Purpose |
@@ -34,7 +36,7 @@ $vision = Vision::open($driver, new VisionSettings(
     id: 'checkout',
     name: 'Checkout',
     commit: getenv('GITHUB_SHA'),
-    branch: getenv('GITHUB_HEAD_REF') ?: null,
+    branch: getenv('GITHUB_HEAD_REF') ?: getenv('GITHUB_REF_NAME'),
     baseBranch: getenv('GITHUB_BASE_REF') ?: null,
 ));
 $driver->get('https://shop.example/cart');
@@ -54,13 +56,12 @@ Call `close()` at the end of the test, not in a `finally` or a `tearDown`: it wa
 | `name` | The name Delta-QA shows the test under |
 | `commit` | **Required**: the git commit tested, its hash as the CI gives it |
 | `tag` | The git tag of the commit, shown beside it; `null` when the commit has none — the common case |
-| `branch` | The branch of the launch; `null` when the run is on no branch (the build of a tag, a detached commit) |
+| `branch` | **Required**: the branch of the launch, as the CI gives it — never `null`; the build of a tag or a detached commit names the branch it is built for |
 | `baseBranch` | The branch whose reference is used while the branch has none — the target of a pull or merge request; `null` without one. Equal to the branch, it is not sent |
 | `app` | The application of the test, a label; optional |
 | `sizes` | The sizes the page is taken at: one launch per size, the page resized in the test's browser at each check and given back its size, its resources sent once; without it, the page's own size |
-| `saveNewTests` | Whether the pages of a new test become its reference (result `NEW`); true when absent, false to judge them first (`UNRESOLVED`) |
 
-A setting given as an empty text is refused when the test opens, and nothing is sent.
+A setting given as an empty text, or a `branch` that is `null` or `false` (an unset variable), is refused when the test opens, and nothing is sent.
 
 ## Demo
 
@@ -72,7 +73,7 @@ The [GoodDeal practice tests](https://github.com/delta-qa-com/gooddeal-practice-
 
 ## The commit, the tag and the branches
 
-The SDK reads neither git nor your CI: give it the values of the run, read in the variables of your CI. `commit` is required; the others are absent (``null``) when they do not exist.
+The SDK reads neither git nor your CI: give it the values of the run, read in the variables of your CI. `commit` and `branch` are required; the others are absent (``null``) when they do not exist.
 
 | CI | commit | tag | branch | base branch |
 |---|---|---|---|---|
@@ -93,7 +94,7 @@ A check is taken from the top document of the page: switch back out of any frame
 
 `check(name)` sends the page as the test sees it now — the live DOM, the state of its fields, its web components and its frames, and the files it uses. Every check of a test has its own name: a name already taken is refused, and nothing is sent.
 
-A check can leave **zones** out of the comparison (`ignore`: a clock, an advert) or compare **one zone alone** (`region`). A zone is a CSS selector (a `string`), a `WebDriverBy` or a `WebDriverElement`. Every element a zone designates is one zone; a zone that designates none fails the check, and nothing is sent.
+A check can leave **zones** out of the comparison (`ignore`: a clock, an advert) or compare **one zone alone** (`region`). An element to ignore inside a line of text, such as a date in a sentence, is ignored with the block that carries its line. A zone is a CSS selector (a `string`), a `WebDriverBy` or a `WebDriverElement`. Every element a zone designates is one zone; a zone that designates none fails the check, and nothing is sent.
 
 ```php
 $vision->check('Cart', new CheckSettings(ignore: ['#now'], region: 'main'));
@@ -105,7 +106,7 @@ $vision->check('Cart', new CheckSettings(ignore: ['#now'], region: 'main'));
 
 | Result | The test |
 |---|---|
-| `NEW` | Passes: the pages became the reference of a new test |
+| `NEW` | Passes: a new test, without a reference — never a failure; a person poses its reference in Delta-QA |
 | `PASSED` | Passes: the same pages as the reference |
 | `UNRESOLVED` | Fails: a difference waits for a person's judgment — the message gives the link of the commit in Delta-QA |
 | `REJECTED` | Fails: a difference was judged a bug |
