@@ -17,6 +17,8 @@ final class VisionGate
     public const SERVER_URL_VARIABLE = 'DELTAQA_SERVER_URL';
     public const SAAS_SERVER_URL = 'https://api.delta-qa.com';
     private const KEY_SHOWN_AS = '[API key]';
+    /** The whole exchange of a request, from the connection to the last byte of the answer. */
+    private const TIMEOUT_S = 300;
 
     private function __construct(public readonly string $serverUrl, private readonly string $apiKey)
     {
@@ -71,12 +73,6 @@ final class VisionGate
         return ['serverUrl' => $this->serverUrl];
     }
 
-    /** @param array<string, mixed> $request @return array<string, mixed> */
-    public function openLaunch(array $request): array
-    {
-        return $this->json(...$this->call('POST', '/launches', Json::encode($request), 'application/json'));
-    }
-
     /** @param list<string> $sha256 @return list<string> */
     public function declareResources(array $sha256): array
     {
@@ -88,25 +84,14 @@ final class VisionGate
         $this->call('PUT', '/resources/' . rawurlencode($sha256), $data, $contentType, "the resource $url");
     }
 
-    /** @param array<string, mixed> $request @return array<string, mixed> */
-    public function addCheck(string $launchId, array $request): array
+    /** `POST /checks`: the check is received, its comparison runs in the background. @param array<string, mixed> $request @return array<string, mixed> */
+    public function sendCheck(array $request): array
     {
-        return $this->json(...$this->call('POST', '/launches/' . rawurlencode($launchId) . '/checks', Json::encode($request), 'application/json'));
-    }
-
-    public function closeLaunch(string $launchId): void
-    {
-        $this->call('POST', '/launches/' . rawurlencode($launchId) . '/close', null, null);
-    }
-
-    /** @return array<string, mixed> */
-    public function readLaunch(string $launchId, float $timeoutS): array
-    {
-        return $this->json(...$this->call('GET', '/launches/' . rawurlencode($launchId), null, null, null, $timeoutS));
+        return $this->json(...$this->call('POST', '/checks', Json::encode($request), 'application/json'));
     }
 
     /** @return array{string, string, int, string} */
-    private function call(string $method, string $path, ?string $body, ?string $contentType, ?string $subject = null, float $timeoutS = 300.0): array
+    private function call(string $method, string $path, ?string $body, ?string $contentType, ?string $subject = null): array
     {
         $url = $this->serverUrl . self::API_PATH . $path;
         $headers = ['Accept: application/json', 'Authorization: Bearer ' . $this->apiKey, 'Expect:'];
@@ -119,7 +104,7 @@ final class VisionGate
             CURLOPT_HTTPHEADER => $headers,
             CURLOPT_RETURNTRANSFER => true,
             CURLOPT_PROTOCOLS => CURLPROTO_HTTP | CURLPROTO_HTTPS,
-            CURLOPT_TIMEOUT_MS => (int) ($timeoutS * 1000),
+            CURLOPT_TIMEOUT => self::TIMEOUT_S,
         ]);
         if ($body !== null) {
             curl_setopt($curl, CURLOPT_POSTFIELDS, $body);

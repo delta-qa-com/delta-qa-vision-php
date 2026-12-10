@@ -43,10 +43,9 @@ $driver->get('https://shop.example/cart');
 $vision->check('Cart');
 $driver->findElement(WebDriverBy::id('pay'))->click();
 $vision->check('Payment', new CheckSettings(ignore: ['#now', WebDriverBy::id('advert')]));
-$results = $vision->close(); // throws VisionTestFailedException when Delta-QA decides UNRESOLVED, REJECTED or FAILED
 ```
 
-Call `close()` at the end of the test, not in a `finally` or a `tearDown`: it waits for the verdict, and a failure there would hide the test's own error. A test that already failed leaves its launches open; Delta-QA closes them after a delay.
+`Vision::open` sends nothing: it keeps the settings. Each `check` sends its page at once; there is nothing to close.
 
 `VisionSettings` takes these named arguments; `sizes` is a list of `new Size(width, height)`:
 
@@ -56,10 +55,10 @@ Call `close()` at the end of the test, not in a `finally` or a `tearDown`: it wa
 | `name` | The name Delta-QA shows the test under |
 | `commit` | **Required**: the git commit tested, its hash as the CI gives it |
 | `tag` | The git tag of the commit, shown beside it; `null` when the commit has none — the common case |
-| `branch` | **Required**: the branch of the launch, as the CI gives it — never `null`; the build of a tag or a detached commit names the branch it is built for |
+| `branch` | **Required**: the branch of the checks, as the CI gives it — never `null`; the build of a tag or a detached commit names the branch it is built for |
 | `baseBranch` | The branch whose reference is used while the branch has none — the target of a pull or merge request; `null` without one. Equal to the branch, it is not sent |
 | `app` | The application of the test, a label; optional |
-| `sizes` | The sizes the page is taken at: one launch per size, the page resized in the test's browser at each check and given back its size, its resources sent once; without it, the page's own size |
+| `sizes` | The sizes the page is taken at: one check per size, the page resized in the test's browser at each check and given back its size, its resources sent once; without it, the page's own size |
 
 A setting given as an empty text, or a `branch` that is `null` or `false` (an unset variable), is refused when the test opens, and nothing is sent.
 
@@ -86,13 +85,15 @@ Machines that run the same suite in parallel share one commit by giving the same
 
 ## Browsers
 
-The page is taken in **Chrome, Chromium or Edge**, through the browser's DevTools protocol, at a device pixel ratio of 1. Under another browser (Firefox, Safari), opening a test fails with an unsupported-browser error, and nothing is sent.
+The page is taken in **Chrome, Chromium or Edge**, through the browser's DevTools protocol, at a device pixel ratio of 1. Under another browser (Firefox, Safari), a check fails with an unsupported-browser error, and nothing is sent.
 
 A check is taken from the top document of the page: switch back out of any frame before checking.
 
 ## Checks and zones
 
-`check(name)` sends the page as the test sees it now — the live DOM, the state of its fields, its web components and its frames, and the files it uses. Every check of a test has its own name: a name already taken is refused, and nothing is sent.
+`check(name)` sends the page as the test sees it now — the live DOM, the state of its fields, its web components and its frames, and the files it uses. The name is required: it pairs the check with its reference. A check sent again under the same commit, test, environment and name replaces the former one.
+
+`check` gives back, for each size, the identifier of the check, whether it is new (`isNew`), the reference it is compared to (`comparedTo`) and the address of its comparison in Delta-QA (`comparisonUrl`).
 
 A check can leave **zones** out of the comparison (`ignore`: a clock, an advert) or compare **one zone alone** (`region`). An element to ignore inside a line of text, such as a date in a sentence, is ignored with the block that carries its line. A zone is a CSS selector (a `string`), a `WebDriverBy` or a `WebDriverElement`. Every element a zone designates is one zone; a zone that designates none fails the check, and nothing is sent.
 
@@ -100,35 +101,60 @@ A check can leave **zones** out of the comparison (`ignore`: a clock, an advert)
 $vision->check('Cart', new CheckSettings(ignore: ['#now'], region: 'main'));
 ```
 
-## The verdict
+## The last step of the CI
 
-`close()` closes every launch of the test and waits for Delta-QA's result (at most 15 minutes):
+Once every test of the commit has run — on every machine —, a last step of the CI waits for the result of the commit and fails the pipeline when a difference awaits a judgment:
 
-| Result | The test |
+```bash
+npx @delta-qa/vision wait --commit <sha>
+```
+
+The command is the same whatever the language of your tests: it needs Node.js 22 or later on the machine of that step. The commit is `--commit`, else the variable `DELTAQA_COMMIT` — the same text the tests gave as `commit`. It reads `DELTAQA_API_KEY` and `DELTAQA_SERVER_URL` as the SDK does.
+
+It asks Delta-QA every 5 seconds while a check of the commit is still compared, 30 minutes at most (`--timeout <seconds>` to change it). Then it prints one line per check — its result, its test, its name, its size and the link of its comparison —, the checks not rendered — those the reference holds that the commit did not send: a test that stopped before its end, a check renamed —, then the status of the commit, and exits:
+
+| Exit code | When |
 |---|---|
-| `NEW` | Passes: a new test, without a reference — never a failure; a person poses its reference in Delta-QA |
-| `PASSED` | Passes: the same pages as the reference |
-| `UNRESOLVED` | Fails: a difference waits for a person's judgment — the message gives the link of the commit in Delta-QA |
-| `REJECTED` | Fails: a difference was judged a bug |
-| `FAILED` | Fails: Delta-QA could not compare the pages |
+| `0` | `PASSED` — no difference — or `NEW` — every check new, without a reference yet: a person poses it in Delta-QA |
+| `1` | `UNRESOLVED` (a difference to judge), `REJECTED` (a difference judged a bug) or `FAILED` (Delta-QA could not compare); or no check was received for the commit |
+| `2` | The command was misused, a variable is missing or wrong, the wait ran out, or Delta-QA could not be read — the message says which |
 
-A second call to `close()` gives the same results, or the same failure, without asking Delta-QA again.
+A check not rendered never fails the commit: it is shown, for a person to see what is missing.
+
+```yaml
+# GitLab CI: a job of the last stage
+vision-result:
+  stage: .post
+  image: node:22
+  script: npx @delta-qa/vision wait --commit "$CI_COMMIT_SHA"
+```
+
+```yaml
+# GitHub Actions: a job that needs the jobs of the tests
+vision-result:
+  needs: [e2e]
+  runs-on: ubuntu-latest
+  steps:
+    - uses: actions/setup-node@v4
+      with:
+        node-version: 22
+    - run: npx @delta-qa/vision wait --commit "$GITHUB_SHA"
+      env:
+        DELTAQA_API_KEY: ${{ secrets.DELTAQA_API_KEY }}
+```
 
 ## Errors
 
 | Error | When |
 |---|---|
 | `DeltaQaConfigurationException` | A variable is missing or wrong; the error names it |
-| `DeltaQaApiException` | Delta-QA refused a request: its code names the cause (e.g. `API_KEY_INVALID`, `INSUFFICIENT_ROLE`, `LAUNCH_CLOSED`), its ticket names the occurrence — quote it to the support |
+| `DeltaQaApiException` | Delta-QA refused a request: its code names the cause (e.g. `API_KEY_INVALID`, `INSUFFICIENT_ROLE`, `PLAN_LIMIT_REACHED`), its ticket names the occurrence — quote it to the support |
 | `DeltaQaUnreachableException` | No answer came from the server; the cause says what the network said |
-| `UnsupportedBrowserException` | The browser is not Chrome, Chromium or Edge; nothing is opened |
+| `UnsupportedBrowserException` | The browser is not Chrome, Chromium or Edge; nothing is sent |
 | `UnsupportedDensityException` | The page is shown at a device pixel ratio other than 1 |
-| `DuplicateCheckNameException` | `check` was given a name already taken in the test; nothing is sent |
 | `ZoneNotFoundException` | A zone of `check` matches no element of the page; the error names it, and nothing is sent |
 | `ResourceUnreadableException` | A file the page cites could not be read, or did not come whole within 30 seconds; the error names its address |
 | `ResourceTooLargeException` | A file the page cites is larger than Delta-QA admits; the check is not sent |
-| `LaunchResultTimeoutException` | The wait for a result ran out; the launch keeps running on Delta-QA, and the message gives the address of its comparison |
-| `VisionTestFailedException` | Delta-QA decided a launch `UNRESOLVED`, `REJECTED` or `FAILED`: the results give each launch, its comparison, and the link of the commit |
 
 Every class lives in the namespace `DeltaQa\Vision`.
 

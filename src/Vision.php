@@ -14,7 +14,7 @@ final class VisionSettings
 
     /**
      * @param string|false|null $branch required: the branch tested, as the CI gives it — false or null (an unset variable) is refused
-     * @param list<Size>|null $sizes one launch per size; none declared, the page is taken at its own size
+     * @param list<Size>|null $sizes one check per size; none declared, the page is taken at its own size
      */
     public function __construct(
         public readonly string $id,
@@ -62,100 +62,54 @@ final class VisionCheck
     }
 }
 
-/** The verdicts of a Vision test, and the link of its commit in Delta-QA. */
-final class VisionResults
-{
-    /** @param list<LaunchResult> $launches */
-    public function __construct(public readonly string $testName, public readonly string $commit, public readonly string $commitUrl, public readonly array $launches)
-    {
-    }
-}
-
-/** Delta-QA Vision for PHP: a php-webdriver test (Chrome, Chromium, Edge) sends its pages to Delta-QA and reads the verdict. */
+/** Delta-QA Vision for PHP: a php-webdriver test (Chrome, Chromium, Edge) sends its pages to Delta-QA, each check alone. */
 final class Vision
 {
     /**
-     * Opens a Vision test on the page of a php-webdriver test: one launch per size, the page at its own size when none is
-     * declared. The key and the server are read from the environment, or from $env.
+     * Opens a Vision test on the page of a php-webdriver test: its settings are kept, nothing is sent. The key and the
+     * server are read from the environment, or from $env.
      *
      * @param array<string, string>|null $env
      */
     public static function open(RemoteWebDriver $driver, VisionSettings $settings, ?array $env = null): VisionTest
     {
         $gate = VisionGate::fromEnvironment($env ?? getenv());
-        $page = new SeleniumPageDriver($driver);
+        if ($settings->sizes !== null) {
+            Relay::requireSizes($settings->sizes);
+        }
         $request = [];
         if ($settings->app !== null) {
             $request['appName'] = $settings->app;
         }
         $request += ['testKey' => $settings->id, 'testName' => $settings->name, 'commit' => $settings->commit, 'branch' => $settings->branch];
-        foreach (['tag' => $settings->tag, 'baseBranch' => $settings->baseBranch] as $key => $value) {
-            if ($value !== null) {
-                $request[$key] = $value;
-            }
+        if ($settings->tag !== null) {
+            $request['tag'] = $settings->tag;
         }
-        return new VisionTest($gate, $page, Relay::openLaunches($gate, $page, $request, $settings->sizes), $settings->sizes !== null, $settings->name, $settings->commit);
+        if ($settings->baseBranch !== null && $settings->baseBranch !== $settings->branch) {
+            $request['baseBranch'] = $settings->baseBranch;
+        }
+        return new VisionTest($gate, new SeleniumPageDriver($driver), $request, $settings->sizes);
     }
 }
 
-/** An open Vision test: its checks, then its close, which waits for the verdict and throws when a launch is not passed. */
+/** An open Vision test: each check is taken and sent alone, at each size; Delta-QA compares it in the background. */
 final class VisionTest
 {
-    private const PASSING = ['NEW', 'PASSED'];
-    /** @var array<string, true> */
-    private array $names = [];
-    private ?VisionResults $closed = null;
-    private ?\Throwable $failure = null;
-
-    /** @param list<array{Size, string}> $launches @internal */
-    public function __construct(private readonly VisionGate $gate, private readonly SeleniumPageDriver $driver, private readonly array $launches,
-                                private readonly bool $resizes, private readonly string $name, private readonly string $commit)
+    /** @param array<string, string> $request @param list<Size>|null $sizes @internal */
+    public function __construct(private readonly VisionGate $gate, private readonly SeleniumPageDriver $driver, private readonly array $request,
+                                private readonly ?array $sizes)
     {
     }
 
-    public function isClosed(): bool
-    {
-        return $this->closed !== null || $this->failure !== null;
-    }
-
+    /** Takes the page at each size and sends it as the check $name: required, a text that is not empty; a name sent again
+     * in the test is sent again, the last check of a name replacing the former one. */
     public function check(string $name, ?CheckSettings $settings = null): VisionCheck
     {
         if ($name === '') {
             throw new \InvalidArgumentException('A check of the Vision API needs its name, a text that is not empty');
         }
-        if ($this->isClosed()) {
-            throw new \LogicException('check after close: this Vision test is closed — open another one');
-        }
-        if (isset($this->names[$name])) {
-            throw new DuplicateCheckNameException($name);
-        }
-        $this->names[$name] = true;
         $settings ??= new CheckSettings();
         $region = $settings->region === null ? [] : [$settings->region];
-        return new VisionCheck($name, Relay::check($this->gate, $this->launches, $this->resizes, $this->driver, $name, array_values($settings->ignore), $region));
-    }
-
-    /** Closes the launches and waits for their verdict; a second call gives the same results, or throws the same failure. */
-    public function close(): VisionResults
-    {
-        if ($this->failure !== null) {
-            throw $this->failure;
-        }
-        if ($this->closed !== null) {
-            return $this->closed;
-        }
-        try {
-            $read = Relay::close($this->gate, $this->launches);
-        } catch (\Throwable $e) {
-            $this->failure = $e; // the failure of the close is kept for a second call, then thrown again
-            throw $e;
-        }
-        $results = new VisionResults($this->name, $this->commit, Relay::commitUrl($read[0], $this->commit), $read);
-        foreach ($read as $launch) {
-            if (!in_array($launch->result, self::PASSING, true)) {
-                throw $this->failure = new VisionTestFailedException($results);
-            }
-        }
-        return $this->closed = $results;
+        return new VisionCheck($name, Relay::check($this->gate, $this->request, $this->sizes, $this->driver, $name, array_values($settings->ignore), $region));
     }
 }

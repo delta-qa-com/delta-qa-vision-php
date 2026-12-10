@@ -1,6 +1,6 @@
 {
     "name": "delta-qa/vision",
-    "description": "Delta-QA Vision SDK: a php-webdriver test sends its pages to Delta-QA and reads the verdict",
+    "description": "Delta-QA Vision SDK: a php-webdriver test sends its pages to Delta-QA",
     "type": "library",
     "license": "Apache-2.0",
     "homepage": "https://delta-qa.com",

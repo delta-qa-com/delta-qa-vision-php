@@ -31,16 +31,6 @@ final class DeltaQaUnreachableException extends \RuntimeException
 {
 }
 
-/** The wait for the result of a closed launch ran out: Delta-QA still compares it; the launch keeps running there. */
-final class LaunchResultTimeoutException extends \RuntimeException
-{
-    public function __construct(public readonly string $launchId, float $timeoutS, ?string $lastResult)
-    {
-        $last = $lastResult === null ? '' : " (last read: $lastResult)";
-        parent::__construct(sprintf('Delta-QA has not decided launch %s within %d ms%s: the launch keeps running on Delta-QA', $launchId, (int) ($timeoutS * 1000), $last));
-    }
-}
-
 /** A resource the page cites could not be read, for another reason than the network: nothing is sent. */
 final class ResourceUnreadableException extends \RuntimeException
 {
@@ -78,7 +68,7 @@ final class UnsupportedDensityException extends \RuntimeException
     }
 }
 
-/** The browser of the test is not Chrome, Chromium or Edge, the browsers Delta-QA Vision captures a page in: nothing is opened. */
+/** The browser of the test is not Chrome, Chromium or Edge, the browsers Delta-QA Vision captures a page in: nothing is sent. */
 final class UnsupportedBrowserException extends \RuntimeException
 {
     public const ERROR_CODE = 'DELTAQA_UNSUPPORTED_BROWSER';
@@ -86,25 +76,6 @@ final class UnsupportedBrowserException extends \RuntimeException
     public function __construct(string $browser)
     {
         parent::__construct("Delta-QA Vision captures the page in Chrome, Chromium or Edge. This test runs in $browser: run it under Chrome.");
-    }
-}
-
-/** A check of the Vision test already has this name: the name pairs a check with its reference. Nothing is taken. */
-final class DuplicateCheckNameException extends \InvalidArgumentException
-{
-    public function __construct(string $name)
-    {
-        parent::__construct("The Vision test already has a check named $name: give each check of a test its own name");
-    }
-}
-
-/** A launch of the Vision test was not passed: a difference awaits a judgment, or Delta-QA failed it. */
-final class VisionTestFailedException extends \RuntimeException
-{
-    public function __construct(public readonly VisionResults $results)
-    {
-        $launches = implode(', ', array_map(static fn (LaunchResult $launch): string => "{$launch->size} {$launch->result}", $results->launches));
-        parent::__construct("Delta-QA did not pass the Vision test {$results->testName}: $launches — judge it in Delta-QA: {$results->commitUrl}");
     }
 }
 

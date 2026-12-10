@@ -58,21 +58,21 @@ final class Answered
     }
 }
 
-/** A check sent at one size. */
-final class SentCheck
+/** Where the reference of a check was found — BRANCH, BASE_BRANCH or UNBRANCHED — and the branch it is the reference of. */
+final class ComparedTo
 {
-    /** @param list<string> $unreadableCanvases @param list<string> $unreachableResources */
-    public function __construct(public readonly Size $size, public readonly int $step, public readonly array $unreadableCanvases,
-                                public readonly array $unreachableResources)
+    public function __construct(public readonly string $from, public readonly ?string $branch)
     {
     }
 }
 
-/** The verdict of one launch. */
-final class LaunchResult
+/** A check sent at one size: what Delta-QA answered, and what of the page could not be sent. */
+final class SentCheck
 {
-    public function __construct(public readonly Size $size, public readonly string $launchId, public readonly string $result,
-                                public readonly bool $isNew, public readonly string $comparisonUrl)
+    /** @param list<string> $unreadableCanvases @param list<string> $unreachableResources */
+    public function __construct(public readonly Size $size, public readonly string $checkId, public readonly bool $isNew,
+                                public readonly ?ComparedTo $comparedTo, public readonly string $comparisonUrl,
+                                public readonly array $unreadableCanvases, public readonly array $unreachableResources)
     {
     }
 }
@@ -328,7 +328,7 @@ final class Relay
             throw new UnsupportedDensityException($read['devicePixelRatio']);
         }
         if (!($read['width'] > 0 && $read['height'] > 0 && ($read['language'] ?? '') !== '' && ($read['timezone'] ?? '') !== '')) {
-            throw new \RuntimeException('The browser of the test gives no environment to open a launch in: ' . Json::encode($read));
+            throw new \RuntimeException('The browser of the test gives no environment to send a check in: ' . Json::encode($read));
         }
         return ['browser' => 'CHROMIUM', 'width' => (int) $read['width'], 'height' => (int) $read['height'], 'language' => $read['language'],
             'timezone' => $read['timezone'], 'colorScheme' => $read['dark'] ? 'DARK' : 'LIGHT'];
@@ -687,10 +687,7 @@ final class Relay
         return $entry;
     }
 
-    // --- The launches --------------------------------------------------------------------------------------------
-
-    private const RESULT_TIMEOUT_S = 15 * 60;
-    private const POLL_INTERVAL_S = 2;
+    // --- The checks ----------------------------------------------------------------------------------------------
 
     /** @param list<mixed> $ignore @param list<mixed> $check @return array<string, mixed> */
     private static function takePage(SeleniumPageDriver $driver, array $ignore, array $check, ?Size $size): array
@@ -702,18 +699,8 @@ final class Relay
         return ['snapshot' => $snapshot, 'resources' => $resources, 'unreachable' => $unreachable, 'zones' => $zones];
     }
 
-    public static function commitUrl(LaunchResult $result, string $commit): string
-    {
-        $suffix = "/comparisons/{$result->launchId}";
-        if (!str_ends_with($result->comparisonUrl, $suffix)) {
-            throw new \RuntimeException("Delta-QA gave launch {$result->launchId} the comparison address {$result->comparisonUrl}, not <app>$suffix: "
-                . "the SDK cannot compose the link of commit $commit");
-        }
-        return substr($result->comparisonUrl, 0, -strlen($suffix)) . '/ci/commit/' . rawurlencode($commit);
-    }
-
     /** @param list<Size> $sizes */
-    private static function requireSizes(array $sizes): void
+    public static function requireSizes(array $sizes): void
     {
         if ($sizes === []) {
             throw new \InvalidArgumentException('sizes is empty: declare at least one size, or leave sizes out to take the page at its own size');
@@ -724,42 +711,27 @@ final class Relay
                 throw new \InvalidArgumentException("A size is two whole numbers of CSS points above 0, got $size");
             }
             if (isset($seen[(string) $size])) {
-                throw new \InvalidArgumentException("The size $size is declared twice: each size is one launch");
+                throw new \InvalidArgumentException("The size $size is declared twice: each size is one check");
             }
             $seen[(string) $size] = true;
         }
     }
 
     /**
-     * Opens one launch per size, the page at its own size when none is declared.
+     * Takes the page at each size — at its own size when none is declared —, sends the resources the workspace lacks once,
+     * then one check per size.
      *
-     * @param array<string, mixed> $request @param list<Size>|null $sizes @return list<array{Size, string}>
+     * @param array<string, string> $test the fields of the test @param list<Size>|null $sizes @param list<mixed> $ignore
+     * @param list<mixed> $check @return list<SentCheck>
      */
-    public static function openLaunches(VisionGate $gate, SeleniumPageDriver $driver, array $request, ?array $sizes): array
+    public static function check(VisionGate $gate, array $test, ?array $sizes, SeleniumPageDriver $driver, string $name, array $ignore, array $check): array
     {
-        if ($sizes !== null) {
-            self::requireSizes($sizes);
-        }
         $environment = self::readEnvironment($driver);
-        if (!isset($request['baseBranch']) || $request['baseBranch'] === ($request['branch'] ?? null)) {
-            unset($request['baseBranch']);
-        }
-        $launches = [];
-        foreach ($sizes ?? [new Size($environment['width'], $environment['height'])] as $size) {
-            $opening = $request + ['environment' => ['width' => $size->width, 'height' => $size->height] + $environment];
-            $launches[] = [$size, $gate->openLaunch($opening)['launchId']];
-        }
-        return $launches;
-    }
-
-    /** @param list<array{Size, string}> $launches @param list<mixed> $ignore @param list<mixed> $check @return list<SentCheck> */
-    public static function check(VisionGate $gate, array $launches, bool $resizes, SeleniumPageDriver $driver, string $name, array $ignore, array $check): array
-    {
         $taken = [];
-        if ($resizes) {
+        if ($sizes !== null) {
             $before = $driver->viewport();
             try {
-                foreach ($launches as [$size]) {
+                foreach ($sizes as $size) {
                     $driver->resize($size);
                     $taken[] = self::takePage($driver, $ignore, $check, $size);
                 }
@@ -767,6 +739,7 @@ final class Relay
                 $driver->resize($before);
             }
         } else {
+            $sizes = [new Size($environment['width'], $environment['height'])];
             $taken[] = self::takePage($driver, $ignore, $check, null);
         }
         $unique = [];
@@ -777,56 +750,32 @@ final class Relay
         }
         self::sendMissing($gate, array_values($unique));
         $sent = [];
-        foreach ($launches as $at => [$size, $launchId]) {
+        foreach ($sizes as $at => $size) {
             $page = $taken[$at];
-            $request = ['name' => $name, 'url' => $page['snapshot']['url'], 'title' => $page['snapshot']['title'], 'html' => $page['snapshot']['html'],
+            $request = $test + ['environment' => ['width' => $size->width, 'height' => $size->height] + $environment, 'name' => $name,
+                'url' => $page['snapshot']['url'], 'title' => $page['snapshot']['title'], 'html' => $page['snapshot']['html'],
                 'engineStyles' => $page['snapshot']['engineStyles'], 'resources' => array_map([self::class, 'cited'], $page['resources'])];
             if ($page['zones'] !== null) {
                 $request['zones'] = $page['zones'];
             }
-            $added = $gate->addCheck($launchId, $request);
-            $sent[] = new SentCheck($size, (int) $added['step'], $page['snapshot']['unreadableCanvases'], $page['unreachable']);
+            $sent[] = self::sentCheck($size, $gate->sendCheck($request), $page['snapshot']['unreadableCanvases'], $page['unreachable']);
         }
         return $sent;
     }
 
-    /** @param list<array{Size, string}> $launches @return list<LaunchResult> */
-    public static function close(VisionGate $gate, array $launches): array
+    /** @param array<string, mixed> $answer @param list<string> $unreadableCanvases @param list<string> $unreachable */
+    public static function sentCheck(Size $size, array $answer, array $unreadableCanvases, array $unreachable): SentCheck
     {
-        foreach ($launches as [, $launchId]) {
-            try {
-                $gate->closeLaunch($launchId);
-            } catch (DeltaQaApiException $refused) {
-                if ($refused->errorCode !== 'LAUNCH_CLOSED') {
-                    throw $refused;
-                }
-                // Already closed by Delta-QA: its result is read the same way.
-            }
+        if (!is_string($answer['checkId'] ?? null) || !is_bool($answer['isNew'] ?? null) || !is_string($answer['comparisonUrl'] ?? null)) {
+            throw new DeltaQaApiException('Delta-QA answered POST /checks without checkId, isNew and comparisonUrl — ' . Json::encode($answer), 201);
         }
-        return array_map(static function (array $launch) use ($gate): LaunchResult {
-            [$size, $launchId] = $launch;
-            $read = self::waitForResult($gate, $launchId);
-            return new LaunchResult($size, $launchId, $read['result'], ($read['isNew'] ?? false) === true, $read['comparisonUrl']);
-        }, $launches);
-    }
-
-    /** @return array<string, mixed> */
-    private static function waitForResult(VisionGate $gate, string $launchId): array
-    {
-        $deadline = hrtime(true) / 1e9 + self::RESULT_TIMEOUT_S;
-        $last = null;
-        while (true) {
-            $remaining = $deadline - hrtime(true) / 1e9;
-            if ($remaining <= 0) {
-                throw new LaunchResultTimeoutException($launchId, self::RESULT_TIMEOUT_S, $last);
-            }
-            $read = $gate->readLaunch($launchId, $remaining);
-            $last = $read['result'];
-            if ($last !== 'RUNNING') {
-                return $read;
-            }
-            usleep((int) (min(self::POLL_INTERVAL_S, max($deadline - hrtime(true) / 1e9, 0)) * 1e6));
+        $comparedTo = $answer['comparedTo'] ?? null;
+        if ($comparedTo !== null && !is_string($comparedTo['from'] ?? null)) {
+            throw new DeltaQaApiException('Delta-QA answered POST /checks with a comparedTo without its from — ' . Json::encode($answer), 201);
         }
+        return new SentCheck($size, $answer['checkId'], $answer['isNew'],
+            $comparedTo === null ? null : new ComparedTo($comparedTo['from'], $comparedTo['branch'] ?? null),
+            $answer['comparisonUrl'], $unreadableCanvases, $unreachable);
     }
 }
 
